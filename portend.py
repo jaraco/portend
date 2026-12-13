@@ -4,6 +4,7 @@ A simple library for managing the availability of ports.
 
 import argparse
 import contextlib
+import errno
 import itertools
 import platform
 import socket
@@ -13,6 +14,12 @@ import urllib.parse
 from collections import abc
 
 from tempora import timing
+
+_UNSUPPORTED_FAMILY_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ('EAFNOSUPPORT', 'EPROTONOSUPPORT', 'EPFNOSUPPORT')
+    if hasattr(errno, name)
+)
 
 
 def client_host(server_host):
@@ -71,11 +78,16 @@ class Checker:
         list(itertools.starmap(self._connect, info))
 
     def _connect(self, af, socktype, proto, canonname, sa):
-        s = socket.socket(af, socktype, proto)
-        # fail fast with a small timeout
-        s.settimeout(self.timeout)
+        try:
+            s = socket.socket(af, socktype, proto)
+        except OSError as exc:
+            if exc.errno in _UNSUPPORTED_FAMILY_ERRNOS:
+                return
+            raise
 
         with contextlib.closing(s):
+            # fail fast with a small timeout
+            s.settimeout(self.timeout)
             try:
                 s.connect(sa)
             except OSError:
@@ -174,12 +186,28 @@ def find_available_local_port():
     True
     """
     infos = socket.getaddrinfo(None, 0, socket.AF_UNSPEC, socket.SOCK_STREAM)
-    family, proto, _, _, addr = next(iter(infos))
-    sock = socket.socket(family, proto)
-    sock.bind(addr)
-    addr, port = sock.getsockname()[:2]
-    sock.close()
-    return port
+    last_error = None
+    for family, socktype, proto, _, addr in infos:
+        try:
+            sock = socket.socket(family, socktype, proto)
+        except OSError as exc:
+            if exc.errno not in _UNSUPPORTED_FAMILY_ERRNOS:
+                raise
+            last_error = exc
+            continue
+        with contextlib.closing(sock):
+            try:
+                sock.bind(addr)
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise
+                last_error = exc
+                continue
+            _, port = sock.getsockname()[:2]
+            return port
+    if last_error is not None:
+        raise last_error
+    raise OSError('getaddrinfo returns an empty list')
 
 
 class HostPort(str):

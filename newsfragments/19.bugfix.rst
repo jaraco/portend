@@ -1,0 +1,1 @@
+Ignore unsupported address families (such as ``EAFNOSUPPORT`` on IPv6-disabled hosts) when checking port availability and discovering an available local port.
